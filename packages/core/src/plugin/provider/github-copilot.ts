@@ -387,8 +387,17 @@ export const GithubCopilotPlugin = define({
     ) {
       const loaded = discovered.current
       if (!loaded.baseURL || !loaded.token || !loaded.models) return
-      const user = yield* ctx.session.context({ sessionID }).pipe(
-        Effect.map((messages) => messages.findLast((message) => message.type === "user")),
+      // Copilot rejects an empty prompt. Goals and automations start without a user message and compaction can leave
+      // none, so fall back to what opens the context: later synthetic messages can be subagent reports.
+      const input = yield* ctx.session.context({ sessionID }).pipe(
+        Effect.map(
+          (messages) =>
+            messages.findLast((message) => message.type === "user") ??
+            messages.find(
+              (message) =>
+                message.type === "synthetic" || (message.type === "compaction" && message.status === "completed"),
+            ),
+        ),
         Effect.orElseSucceed(() => undefined),
       )
       const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
@@ -402,8 +411,10 @@ export const GithubCopilotPlugin = define({
               "X-GitHub-Api-Version": apiVersion,
             }),
             HttpClientRequest.bodyJsonUnsafe({
-              prompt: user?.text ?? "",
-              ...(user?.files?.some((file) => file.mime.startsWith("image/")) ? { has_image: true } : {}),
+              prompt: (input?.type === "compaction" ? input.summary : input?.text) ?? "",
+              ...(input?.type === "user" && input.files?.some((file) => file.mime.startsWith("image/"))
+                ? { has_image: true }
+                : {}),
               ...(tier ? { tier } : {}),
             }),
           ),
